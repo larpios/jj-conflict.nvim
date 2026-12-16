@@ -47,7 +47,7 @@ end
 ---Resolve an absolute file path to a repo-relative path suitable for passing
 ---to jj commands like `jj diff <path>` / `jj resolve <path>`.
 ---cb receives (repo_root, rel_file); rel_file is nil when the file is outside
----the repository.
+---the repository or when the file is the repository root itself.
 ---@param file string absolute path (may be prefixed with oil://)
 ---@param cb fun(repo_root: string?, rel_file: string?)
 local function to_repo_relative(file, cb)
@@ -68,7 +68,13 @@ local function to_repo_relative(file, cb)
             return
         end
         -- Compute relative path (skip repo_root prefix and trailing slash)
-        cb(repo_root, file:sub(#root + 2))
+        local rel_file = file:sub(#root + 2)
+        -- Return nil if the relative path is empty (file is the repo root itself)
+        if rel_file == "" then
+            cb(repo_root, nil)
+        else
+            cb(repo_root, rel_file)
+        end
     end)
 end
 
@@ -130,8 +136,9 @@ function M.squash()
     end)
 end
 
-function M.resolve()
-    local file = vim.fn.expand("%:p")
+---@param file_arg string|nil optional file path argument from command
+function M.resolve(file_arg)
+    local file = file_arg or vim.fn.expand("%:p")
     if file == "" then
         util.notify("No file in current buffer", vim.log.levels.WARN)
         return
@@ -142,7 +149,7 @@ function M.resolve()
             util.notify("Could not determine jj repository root", vim.log.levels.ERROR)
             return
         end
-        if not rel_file then
+        if not rel_file or rel_file == "" then
             util.notify("Current file is not in the jj repository: " .. file, vim.log.levels.WARN)
             return
         end
@@ -229,8 +236,9 @@ function M.log()
     end)
 end
 
-function M.diff()
-    local file = vim.fn.expand("%:p")
+---@param file_arg string|nil optional file path argument from command
+function M.diff(file_arg)
+    local file = file_arg or vim.fn.expand("%:p")
     if file == "" then
         util.notify("No file in current buffer", vim.log.levels.WARN)
         return
@@ -241,7 +249,7 @@ function M.diff()
             util.notify("Could not determine jj repository root", vim.log.levels.ERROR)
             return
         end
-        if not rel_file then
+        if not rel_file or rel_file == "" then
             util.notify("Current file is not in the jj repository: " .. file, vim.log.levels.WARN)
             return
         end
@@ -276,3 +284,4 @@ function M.diff()
 end
 
 return M
+
