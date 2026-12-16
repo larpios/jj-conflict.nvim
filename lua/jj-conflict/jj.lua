@@ -48,9 +48,14 @@ end
 ---to jj commands like `jj diff <path>` / `jj resolve <path>`.
 ---cb receives (repo_root, rel_file); rel_file is nil when the file is outside
 ---the repository.
----@param file string absolute path
+---@param file string absolute path (may be prefixed with oil://)
 ---@param cb fun(repo_root: string?, rel_file: string?)
 local function to_repo_relative(file, cb)
+    -- Strip oil:// scheme prefix if present
+    if vim.startswith(file, "oil://") then
+        file = file:sub(#"oil://" + 1)
+    end
+
     fetch_repo_root(function(repo_root)
         if not repo_root then
             cb(nil, nil)
@@ -62,6 +67,7 @@ local function to_repo_relative(file, cb)
             cb(repo_root, nil)
             return
         end
+        -- Compute relative path (skip repo_root prefix and trailing slash)
         cb(repo_root, file:sub(#root + 2))
     end)
 end
