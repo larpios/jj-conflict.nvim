@@ -19,6 +19,53 @@ local function jj_run(args, on_complete)
     end)
 end
 
+-- Cache for repo root to avoid repeated jj calls
+local repo_root_cache = nil
+
+---Get the jj repository root path, using cache if available.
+---@param cb fun(repo_root: string?)
+local function fetch_repo_root(cb)
+    if repo_root_cache then
+        cb(repo_root_cache)
+        return
+    end
+    if not vim.fn.executable("jj") then
+        cb(nil)
+        return
+    end
+    vim.system({ "jj", "workspace", "root" }, { text = true }, function(obj)
+        if obj.code == 0 and obj.stdout then
+            local root = vim.trim(obj.stdout)
+            repo_root_cache = root
+            cb(root)
+        else
+            cb(nil)
+        end
+    end)
+end
+
+---Resolve an absolute file path to a repo-relative path suitable for passing
+---to jj commands like `jj diff <path>` / `jj resolve <path>`.
+---cb receives (repo_root, rel_file); rel_file is nil when the file is outside
+---the repository.
+---@param file string absolute path
+---@param cb fun(repo_root: string?, rel_file: string?)
+local function to_repo_relative(file, cb)
+    fetch_repo_root(function(repo_root)
+        if not repo_root then
+            cb(nil, nil)
+            return
+        end
+        -- Strip trailing slashes from the root so we can match the start of the file path.
+        local root = repo_root:gsub("[/\\]+$", "")
+        if not vim.startswith(file, root .. "/") then
+            cb(repo_root, nil)
+            return
+        end
+        cb(repo_root, file:sub(#root + 2))
+    end)
+end
+
 function M.squash()
     -- Get recent revisions
     -- Format: change_id (commit_id) | author | description
@@ -84,13 +131,24 @@ function M.resolve()
         return
     end
 
-    jj_run({ "resolve", file }, function(code, stdout, stderr)
-        if code == 0 then
-            util.notify("Resolved " .. file, vim.log.levels.INFO)
-            vim.cmd("edit!") -- Reload to clear markers if jj removed them
-        else
-            util.notify("Failed to resolve: " .. (stderr ~= "" and stderr or stdout), vim.log.levels.ERROR)
+    to_repo_relative(file, function(repo_root, rel_file)
+        if not repo_root then
+            util.notify("Could not determine jj repository root", vim.log.levels.ERROR)
+            return
         end
+        if not rel_file then
+            util.notify("Current file is not in the jj repository: " .. file, vim.log.levels.WARN)
+            return
+        end
+
+        jj_run({ "resolve", rel_file }, function(code, stdout, stderr)
+            if code == 0 then
+                util.notify("Resolved " .. file, vim.log.levels.INFO)
+                vim.cmd("edit!") -- Reload to clear markers if jj removed them
+            else
+                util.notify("Failed to resolve: " .. (stderr ~= "" and stderr or stdout), vim.log.levels.ERROR)
+            end
+        end)
     end)
 end
 
@@ -172,31 +230,42 @@ function M.diff()
         return
     end
 
-    jj_run({ "diff", file }, function(code, stdout, stderr)
-        if code ~= 0 then
-            util.notify("Failed to run jj diff: " .. stderr, vim.log.levels.ERROR)
+    to_repo_relative(file, function(repo_root, rel_file)
+        if not repo_root then
+            util.notify("Could not determine jj repository root", vim.log.levels.ERROR)
+            return
+        end
+        if not rel_file then
+            util.notify("Current file is not in the jj repository: " .. file, vim.log.levels.WARN)
             return
         end
 
-        if stdout == "" then
-            util.notify("No differences found for " .. file, vim.log.levels.INFO)
-            return
-        end
+        jj_run({ "diff", rel_file }, function(code, stdout, stderr)
+            if code ~= 0 then
+                util.notify("Failed to run jj diff: " .. stderr, vim.log.levels.ERROR)
+                return
+            end
 
-        -- Open diff in a temporary buffer
-        vim.cmd("vnew")
-        local bufnr = vim.api.nvim_get_current_buf()
-        vim.api.nvim_buf_set_name(bufnr, "jj diff " .. vim.fn.fnamemodify(file, ":t"))
-        vim.api.nvim_set_option_value("buftype", "nofile", { buf = bufnr })
-        vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = bufnr })
-        vim.api.nvim_set_option_value("filetype", "diff", { buf = bufnr })
+            if stdout == "" then
+                util.notify("No differences found for " .. file, vim.log.levels.INFO)
+                return
+            end
 
-        local lines = {}
-        for line in stdout:gmatch("[^\r\n]+") do
-            table.insert(lines, line)
-        end
-        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-        vim.api.nvim_set_option_value("modifiable", false, { buf = bufnr })
+            -- Open diff in a temporary buffer
+            vim.cmd("vnew")
+            local bufnr = vim.api.nvim_get_current_buf()
+            vim.api.nvim_buf_set_name(bufnr, "jj diff " .. vim.fn.fnamemodify(file, ":t"))
+            vim.api.nvim_set_option_value("buftype", "nofile", { buf = bufnr })
+            vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = bufnr })
+            vim.api.nvim_set_option_value("filetype", "diff", { buf = bufnr })
+
+            local lines = {}
+            for line in stdout:gmatch("[^\r\n]+") do
+                table.insert(lines, line)
+            end
+            vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+            vim.api.nvim_set_option_value("modifiable", false, { buf = bufnr })
+        end)
     end)
 end
 
